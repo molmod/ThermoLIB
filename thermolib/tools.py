@@ -19,6 +19,7 @@ np.seterr(divide='ignore', invalid='ignore')
 
 import h5py as h5
 from scipy.optimize import curve_fit
+from scipy.linalg import solve
 from inspect import signature
 import matplotlib.pyplot as pp
 import os
@@ -368,7 +369,7 @@ def recollect_surface_2d(cv1s_old, cv2s_old, fs_old, q1s_new, q2s_new):
 
 #Routines for reading WHAM input
 
-def read_wham_input(fn: str, trajectory_readers, trajectory_path_templates, bias_potential: str='None', order_2D: str='q01 q02 kappa1 kappa2', q01_unit: str='au', kappa1_unit: str='au', q02_unit: str='au', kappa2_unit: str='au', inverse_cv1: bool=False, inverse_cv2: bool=False, additional_bias=None, additional_bias_dimension: str='cv1', skip_bias_names=[], verbose: bool=False):
+def read_wham_input(fn: str, trajectory_readers, trajectory_path_templates, bias_potential: str='None', order_2D: str='q01 q02 kappa1 kappa2', periods=None, q01_unit: str='au', kappa1_unit: str='au', q02_unit: str='au', kappa2_unit: str='au', inverse_cv1: bool=False, inverse_cv2: bool=False, additional_bias=None, additional_bias_dimension: str='cv1', skip_bias_names=[], verbose: bool=False):
     '''
         Read a WHAM input file (metadata file) to read the simulation temperature, trajectories (CV samples) and bias potentials.
 
@@ -547,7 +548,7 @@ def read_wham_input(fn: str, trajectory_readers, trajectory_path_templates, bias
                     trajectories.append(trajdata)
                 #set bias
                 if bias_potential.lower() in ['parabola2d', 'none']:
-                    bias = Parabola2D(name, q01, q02, kappa1, kappa2, inverse_cv1=inverse_cv1, inverse_cv2=inverse_cv2)
+                    bias = Parabola2D(name, q01, q02, kappa1, kappa2, periods=periods, inverse_cv1=inverse_cv1, inverse_cv2=inverse_cv2)
                     if additional_bias is not None:
                         bias = MultipleBiasses2D([bias, additional_bias], additional_bias_dimension=additional_bias_dimension)
                     biasses.append(bias)
@@ -955,11 +956,15 @@ def corrtime_from_acf(data: np.ndarray, nblocks=None, norm: bool=True, plot: boo
     upper_envelope_values = acf.copy()
     upper_envelope_indices = np.arange(len(acf))
     while i_nested_envelope<n_nested_envelopes:
-        indices_lower, indices_upper = _hl_envelopes_idx(upper_envelope_values, dmin=1, dmax=1, split=False)
-        if not indices_upper[0]==0: indices_upper = np.append([0],indices_upper)
-        upper_envelope_values = upper_envelope_values[indices_upper]
-        upper_envelope_indices = upper_envelope_indices[indices_upper]
-        i_nested_envelope += 1
+        try:
+            indices_lower, indices_upper = _hl_envelopes_idx(upper_envelope_values, dmin=1, dmax=1, split=False)
+            if not indices_upper[0]==0: indices_upper = np.append([0],indices_upper)
+            upper_envelope_values = upper_envelope_values[indices_upper]
+            upper_envelope_indices = upper_envelope_indices[indices_upper]
+            i_nested_envelope += 1
+        except IndexError:
+            print('Construction of %i-th enveloppe was not possible, using previous enveloppe.' %(i_nested_envelope+1))
+            break
     #fit exponential to upper_envelope and extract integrated correlation time
     def function(t,tau):
         return np.exp(-t/tau)
@@ -1031,7 +1036,11 @@ def decorrelate(trajectories: list, method: str='acf', decorrelate_only=None, pl
     assert isinstance(method, str), 'Method argument should be string, either acf or blav'
     if method.lower()=='acf':
         def method_correlation_time(data):
-            corrtime = corrtime_from_acf(data, **method_kwargs)
+            if data.std()<1e-12:
+                print('Trajectory had no fluctuations at all, its correlation time is set to the length of the simulation')
+                corrtime = len(data)
+            else:
+                corrtime = corrtime_from_acf(data, **method_kwargs)
             if corrtime<1:
                 print('Trajectory had corrtime smaller than 1, was set to 1!')
                 return 1.0
@@ -1039,7 +1048,11 @@ def decorrelate(trajectories: list, method: str='acf', decorrelate_only=None, pl
                 return corrtime
     elif method.lower()=='blav':
         def method_correlation_time(data):
-            corrtime = blav(data, **method_kwargs)[1]
+            if data.std()<1e-12:
+                print('Trajectory had no fluctuations at all, its correlation time is set to the l')
+                corrtime = 1
+            else:
+                corrtime = blav(data, **method_kwargs)[1]
             if corrtime<1:
                 print('Trajectory had corrtime smaller than 1, was set to 1!')
                 return 1.0
@@ -1150,37 +1163,96 @@ def multivariate_normal(means: np.ndarray, covariance: np.ndarray, size=None):
 # Routines related to computing and inverting the fisher information matrix
 
 def invert_fisher_to_covariance(F: np.ndarray, ps: np.ndarray, threshold: float=0.0, verbose: bool=False):
-    '''
-        Inverts the Fisher information matrix to obtain the covariance matrix, handling specified thresholds.
+    raise NotImplementedError('This function is replaced by the function of the same name in thermolib.ext, please use that function instead.')
+    # '''
+    #     Inverts the Fisher information matrix to obtain the covariance matrix, handling specified thresholds.
 
-        :param F: Fisher information matrix.
-        :type F: np.ndarray
+    #     :param F: Fisher information matrix.
+    #     :type F: np.ndarray
 
-        :param ps: Array of probabilities used to apply the threshold.
-        :type ps: np.ndarray
+    #     :param ps: Array of probabilities used to apply the threshold.
+    #     :type ps: np.ndarray
 
-        :param threshold: Threshold value for removing columns and rows corresponding with a probability lower than the threshold from the Fisher information matrix.
-        :type threshold: float, optional, default=0.0
+    #     :param threshold: Threshold value for removing columns and rows corresponding with a probability lower than the threshold from the Fisher information matrix.
+    #     :type threshold: float, optional, default=0.0
 
-        :param verbose: If `True`, print information about removed columns and rows.
-        :type verbose: bool, optional, default=False
+    #     :param verbose: If `True`, print information about removed columns and rows.
+    #     :type verbose: bool, optional, default=False
 
-        :returns: Covariance matrix obtained by inverting the Fisher information matrix.
-        :rtype: np.ndarray
-    '''
-    mask = np.ones(F.shape, dtype=bool)
-    for index in range(F.shape[0]-1):
-        if np.isnan(ps[index]) or ps[index]<=threshold:
-            if verbose: print('      ps[%i]=%.3e: removed column and row' %(index,ps[index]))
-            mask[index,:] = 0
-            mask[:,index] = 0
-    N_mask2 = len(F[mask])
-    assert abs(int(np.sqrt(N_mask2))-np.sqrt(N_mask2))==0 #consistency check, sqrt(N_mask2) should be integer valued
-    N_mask = int(np.sqrt(N_mask2))
-    F_mask = F[mask].reshape([N_mask,N_mask])
-    cov = np.zeros(F.shape)*np.nan
-    cov[mask] = np.linalg.inv(F_mask).reshape(N_mask2)
-    return cov
+    #     :returns: Covariance matrix obtained by inverting the Fisher information matrix.
+    #     :rtype: np.ndarray
+    # '''
+    # mask = np.ones(F.shape, dtype=bool)
+    # for index in range(F.shape[0]-1):
+    #     if np.isnan(ps[index]) or ps[index]<=threshold:
+    #         if verbose: print('      ps[%i]=%.3e: removed column and row' %(index,ps[index]))
+    #         mask[index,:] = 0
+    #         mask[:,index] = 0
+    # N_mask2 = len(F[mask])
+    # assert abs(int(np.sqrt(N_mask2))-np.sqrt(N_mask2))==0 #consistency check, sqrt(N_mask2) should be integer valued
+    # N_mask = int(np.sqrt(N_mask2))
+    # F_mask = F[mask].reshape([N_mask,N_mask])
+
+    # if verbose:
+    #     print("The (masked)Fisher information matrix before preconditioning and symmetrization::")
+    #     for i, row in enumerate(F_mask ):
+    #         print("Row %i: %s" %(i," ".join(["% .3e" %x for x in row])))
+    #     print('Is it symmetric? %s' %np.array_equal(F_mask,F_mask.T))
+    #     print('Its condition number is %.2e' %np.linalg.cond(F_mask))
+    #     print("Its eigenvalues are:")
+    #     for i, eig in enumerate(np.linalg.eigvals(F_mask)):
+    #         print("eig %i: %.3e" %(i,eig))
+    #     print('')
+    
+    # #precondition the Fisher matrix by scaling it according to its largest diagonal values and symmetrize it. This is done to avoid numerical issues when inverting the Fisher matrix.
+    # n = F_mask.shape[0]
+    # F_mask = (F_mask + F_mask.T) / 2
+    # # symmetric scaling: Fs = S F S, with every row/col max ~ 1
+    # s = np.ones(n)
+    # for _ in range(50):
+    #     M = np.abs(F_mask) * np.outer(s, s)
+    #     r = np.sqrt(M.max(axis=1))
+    #     s /= r
+    # Fs = F_mask * np.outer(s, s)
+    # Fs = (Fs + Fs.T) / 2
+
+    # if verbose: 
+    #     print("The (masked) Fisher information matrix after preconditioned (rescaled according to diagonal elements) and symmetrization:")
+    #     for i, row in enumerate(Fs ):
+    #         print("Row %i: %s" %(i," ".join(["% .3e" %x for x in row])))
+    #     print('Is it symmetric? %s' %np.array_equal(Fs,Fs.T))
+    #     print('Its condition number is %.2e' %np.linalg.cond(Fs))
+    #     print("Its eigenvalues are:")
+    #     for i, eig in enumerate(np.linalg.eigvals(Fs)):
+    #         print("eig %i: %.3e" %(i,eig))
+    #     print('')
+
+    # Fs_inv = solve(Fs, np.eye(n), assume_a='sym')
+    # invF_mask = Fs_inv * np.outer(s, s)    # F^-1 = S Fs^-1 S
+    # invF_mask = (invF_mask + invF_mask.T) / 2
+
+    # if verbose: 
+    #     print('Inverse of masked Fisher matrix matrix is:')
+    #     for i in range(invF_mask.shape[0]):
+    #         print('%2i' %i + ' '.join(['% 7.3e' %invF_mask[i,j] for j in range(invF_mask.shape[1])]))
+    #     print('Is it symmetric? %s' %np.array_equal(invF_mask,invF_mask.T))
+    #     print('Its condition number is %.2e' %np.linalg.cond(invF_mask))
+    #     print("Its eigenvalues are:")
+    #     for i, eig in enumerate(np.linalg.eigvals(invF_mask)):
+    #         print("eig %i: %.3e" %(i,eig))
+    #     print('')
+
+    # cov = np.zeros(F.shape)*np.nan
+    # cov[mask] = invF_mask.reshape(N_mask2)
+
+    # if verbose: 
+    #     print('Covariance matrix is:')
+    #     for i in range(cov.shape[0]):
+    #         print('%2i' %i + ' '.join(['% 7.3e' %cov[i,j] for j in range(cov.shape[1])]))
+    #     print('Is it symmetric? %s' %np.array_equal(cov,cov.T))
+    #     print('')
+
+    # return cov
 
 def fisher_matrix_mle_probdens(ps: np.ndarray, method: str='mle_f', verbose: bool=False):
     '''

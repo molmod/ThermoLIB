@@ -78,7 +78,7 @@ class PeriodicBoundaryConditions(object):
 			:return: the wrapped value
 			:rtype: np.ndarray
 		'''
-		return np.einsum('lk,...k->...l', self.m,x)
+		return np.einsum('ki,...i->...k', self.m,x)
 
 	def unwrap(self, x):
 		'''
@@ -90,7 +90,7 @@ class PeriodicBoundaryConditions(object):
 			:return: the unwrapped value
 			:rtype: np.ndarray
 		'''
-		return np.einsum('lk,...l->...k', self.m,x)
+		return np.einsum('ki,...k->...i', self.m,x)
 
 	def unwrap_error(self, error):
 		'''
@@ -145,36 +145,29 @@ class PeriodicBoundaryConditions2D(object):
 
 		self.Mx = self._define_wrapmask(bins[0], periods[0])
 		self.My = self._define_wrapmask(bins[1], periods[1])
+		assert (self.Mx.sum(axis=0) == 1).all() and (self.My.sum(axis=0) == 1).all()
 
-		self.weights_wrapped = np.array(
-			np.einsum('rl,sk->rs', self.Mx, self.My),
-			dtype=float)
+		# for each unwrapped bin: index of the wrapped bin it is an image of
+		self.ix = self.Mx.argmax(axis=0)
+		self.iy = self.My.argmax(axis=0)
+		self.weights_wrapped = np.array(np.einsum('rl,sk->rs', self.Mx, self.My), dtype=float)
 
 	def _define_wrapmask(self, bins, period):
 		"""
-		Construct 1D wrap matrix for a single axis.
+		Wrap matrix for a uniform grid: M[l, k] = 1 if bin k is a periodic image of bin l.
 		"""
-		m = []
-		l = 0
-
-		while bins[l] - bins[0] < period:
-			row = np.zeros(len(bins), dtype=int)
-
-			for k, b in enumerate(bins):
-				if k == 0:
-					if l == 0:
-						row[0] = 1
-				else:
-					dq = bins[k] - bins[k - 1]
-
-					if ((b - bins[l]) % period < dq and
-						(bins[k - 1] - bins[l]) % period >= dq):
-						row[k] = 1
-
-			m.append(row)
-			l += 1
-
-		return np.array(m)
+		dq = bins[1] - bins[0]
+		nper = period / dq
+		n = int(round(nper))
+		if abs(nper - n) > 1e-6:
+			raise ValueError(
+				f'Period ({period}) must be an integer multiple of the bin width ({dq}); '
+				f'got {nper:.6f} bins per period.')
+		N = len(bins)
+		nw = min(n, N)                 # grid may cover less than one period
+		M = np.zeros((nw, N), dtype=int)
+		M[np.arange(N) % n, np.arange(N)] = 1
+		return M
 
 	def wrap(self, x):
 		"""
@@ -183,16 +176,27 @@ class PeriodicBoundaryConditions2D(object):
 		x shape: (..., Nx, Ny)
 		Returns: (..., Nx_wrapped, Ny_wrapped)
 		"""
-		return np.einsum('ik,jl,...kl->...ij', self.Mx, self.My, x)
+		return np.einsum('ki,lj,...ij->...kl', self.Mx, self.My, x)
 
-	def unwrap(self, x):
+	def unwrap_depricated(self, x):
 		"""
+		THIS FUNCTION IS DEPRECATED. Use unwrap() instead, it is much faster and more memory efficient.
+		
 		Unwrap a 2D array back to the extended domain.
 
 		x shape: (..., Nx_wrapped, Ny_wrapped)
 		Returns: (..., Nx, Ny)
+
 		"""
-		return np.einsum('ki,lj,...ij->...kl', self.Mx, self.My, x)
+		return np.einsum('ki,lj,...kl->...ij', self.Mx, self.My, x)
+
+	def unwrap(self, x):
+		"""(..., Nx_wrapped, Ny_wrapped) -> (..., Nx, Ny): copy each wrapped bin to its images."""
+		return np.asarray(x)[..., self.ix[:, None], self.iy[None, :]]
+
+	def _unwrap_covariance(self, cov):
+		"""(Nwx, Nwy, Nwx, Nwy) -> (Nx, Ny, Nx, Ny); identical to the 4-matrix einsum."""
+		return cov[np.ix_(self.ix, self.iy, self.ix, self.iy)]
 
 	def unwrap_error(self, error):
 		'''
@@ -213,24 +217,26 @@ class PeriodicBoundaryConditions2D(object):
 			return LogGaussianDistribution(lmeans, lstds)
 		elif isinstance(error, MultiGaussianDistribution):
 			if isinstance(error.flattener, Flattener):
+				unwrapped_flattener = Flattener(self.Mx.shape[1], self.My.shape[1])
 				means_unflattened = error.flattener.unflatten_array(error.means)
 				means_unflattened_unwrapped = self.unwrap(means_unflattened)
-				means_unwrapped = error.flattener.flatten_array(means_unflattened_unwrapped)
+				means_unwrapped = unwrapped_flattener.flatten_array(means_unflattened_unwrapped)
 				covariance_unflattened = error.flattener.unflatten_matrix(error.covariance)
-				covariance_unflattened_unwrapped = np.einsum('lk,rs,lr->ks', self.Mx, self.My, covariance_unflattened)
-				covariance_unwrapped = error.flattener.flatten_matrix(covariance_unflattened_unwrapped)
-				return MultiGaussianDistribution(means_unwrapped, covariance_unwrapped, flattener=DummyFlattener())
+				covariance_unflattened_unwrapped = self._unwrap_covariance(covariance_unflattened)
+				covariance_unwrapped = unwrapped_flattener.flatten_matrix(covariance_unflattened_unwrapped)
+				return MultiGaussianDistribution(means_unwrapped, covariance_unwrapped, flattener=unwrapped_flattener)
 			else:
 				raise NotImplementedError('Unwrapping 2D periodic boundary conditions of error distribution not implemented for MultiDistribution with any flattener other than Flattener')
 		elif isinstance(error, MultiLogGaussianDistribution):
 			if isinstance(error.flattener, Flattener):
+				unwrapped_flattener = Flattener(self.Mx.shape[1], self.My.shape[1])
 				lmeans_unflattened = error.flattener.unflatten_array(error.lmeans)
 				lmeans_unflattened_unwrapped = self.unwrap(lmeans_unflattened)
-				lmeans_unwrapped = error.flattener.flatten_array(lmeans_unflattened_unwrapped)
+				lmeans_unwrapped = unwrapped_flattener.flatten_array(lmeans_unflattened_unwrapped)
 				lcovariance_unflattened = error.flattener.unflatten_matrix(error.lcovariance)
-				lcovariance_unflattened_unwrapped = np.einsum('lk,rs,lr->ks', self.Mx, self.My, lcovariance_unflattened)
-				lcovariance_unwrapped = error.flattener.flatten_matrix(lcovariance_unflattened_unwrapped)
-				return MultiLogGaussianDistribution(lmeans_unwrapped, lcovariance_unwrapped, flattener=DummyFlattener())
+				lcovariance_unflattened_unwrapped = self._unwrap_covariance(lcovariance_unflattened)
+				lcovariance_unwrapped = unwrapped_flattener.flatten_matrix(lcovariance_unflattened_unwrapped)
+				return MultiLogGaussianDistribution(lmeans_unwrapped, lcovariance_unwrapped, flattener=unwrapped_flattener)
 			else:
 				raise NotImplementedError('Unwrapping 2D periodic boundary conditions of error distribution not implemented for MultiDistribution with any flattener other than Flattener')
 		else:
@@ -241,7 +247,7 @@ class Histogram1D(object):
 	'''
 		Class representing a 1D probability histogram :math:`p(CV)` in terms of a single collective variable :math:`CV`.
 	'''
-	def __init__(self, cvs, ps, error=None, cv_output_unit='au', cv_label='CV'):
+	def __init__(self, cvs, ps, error=None, pbc=False, cv_output_unit='au', cv_label='CV'):
 		'''
 			:param cvs: the bin values of the collective variable CV, which should be in atomic units! 
 			:type cvs: np.ndarray
@@ -263,6 +269,7 @@ class Histogram1D(object):
 		self.error = None
 		if error is not None:
 			self.error = error.copy()
+		self.pbc = pbc
 		self.cv_output_unit = cv_output_unit
 		self.cv_label = cv_label
 
@@ -422,8 +429,8 @@ class Histogram1D(object):
 		'''
 			Routine that implements the Weighted Histogram Analysis Method (WHAM) for reconstructing the overall 1D probability histogram in terms of collective variable CV from a series of molecular simulations that are (possibly) biased in terms of CV.
 
-			:param bins: number of bins for the CV grid or array representing the bin edges for th CV grid.
-			:type bins: int or np.ndarray(float)
+			:param bins: bins for the CV grid or array representing the bin edges for th CV grid.
+			:type bins: np.ndarray(float)
 
 			:param traj_input: list of CV trajectories, one for each simulation. This input can be generated using the :py:meth:`read_wham_input <thermolib.tools.read_wham_input>` routine. The arguments trajectories and biasses should be of the same length.
 			:type trajectories: list of np.ndarrays
@@ -572,7 +579,8 @@ class Histogram1D(object):
 
 		if pbc is not None:
 			ps = pbc.unwrap(ps)
-			error = pbc.unwrap_error(error)
+			if error is not None:
+				error = pbc.unwrap_error(error)
 
 		if verbosity.lower() in ['low', 'medium', 'high']:
 			print('---------------------------------------------------------------------')
@@ -591,7 +599,7 @@ class Histogram1D(object):
 			print('  TOTAL       : %s' %(time.strftime('%Hh %Mm %S.{:03d}s'.format(int((t%1)*1000)), time.gmtime(t))))
 			print('---------------------------------------------------------------------')
 
-		return cls(bin_centers.copy(), ps, error=error, cv_output_unit=cv_output_unit, cv_label=cv_label)
+		return cls(bin_centers.copy(), ps, error=error, pbc=pbc, cv_output_unit=cv_output_unit, cv_label=cv_label)
 
 	@classmethod
 	def from_wham_c(cls, bins, trajectories, biasses, temp, error_estimate=None, bias_subgrid_num=20, Nscf=1000, convergence=1e-6, cv_output_unit='au', cv_label='CV', verbosity='low'):
@@ -731,7 +739,7 @@ class Histogram2D(object):
 	'''
 		Class representing a 2D probability histogram :math:`p(CV1,CV2)` in terms of two collective variable :math:`CV1` and :math:`CV2`.
 	'''
-	def __init__(self, cv1s, cv2s, ps, error=None, cv1_output_unit='au', cv2_output_unit='au', cv1_label='CV1', cv2_label='CV2'):
+	def __init__(self, cv1s, cv2s, ps, error=None, pbc=False, cv1_output_unit='au', cv2_output_unit='au', cv1_label='CV1', cv2_label='CV2'):
 		'''
 			:param cv1s: the bin values of the first collective variable CV1, which should be in atomic units! 
 			:type data: np.ndarray
@@ -760,6 +768,7 @@ class Histogram2D(object):
 		self.cv1s = cv1s.copy()
 		self.cv2s = cv2s.copy()
 		self.ps = ps.copy()
+		self.pbc = pbc
 		self.error = None
 		if error is not None:
 			self.error = error.copy()
@@ -1099,6 +1108,8 @@ class Histogram2D(object):
 			#however, this routine is written in the 'ij'-indexing convention, therefore, we transpose pinit here.
 			pinit = pinit.T
 			pinit /= pinit.sum()
+		if pbc is not None:
+			pinit = pbc.wrap(pinit) / pbc.weights_wrapped
 		ps, fs, converged = wham2d_scf(Nis, Hs, bs, weights, pinit, Nscf=Nscf, convergence=convergence, verbose=verbosity.lower() in ['high'], overflow_threshold=overflow_threshold)
 		if verbosity.lower() in ['low', 'medium', 'high']:
 			if bool(converged):
@@ -1119,7 +1130,10 @@ class Histogram2D(object):
 
 		if pbc is not None:
 			ps = pbc.unwrap(ps)
-			error = pbc.unwrap_error(error)
+			if error is not None:
+				error = pbc.unwrap_error(error)
+
+		timings['pbc'] = time.time()
 
 		if verbosity.lower() in ['low', 'medium', 'high']:
 			print()
@@ -1135,11 +1149,13 @@ class Histogram2D(object):
 			print('  solve scf   : %s' %(time.strftime('%Hh %Mm %S.{:03d}s'.format(int((t%1)*1000)), time.gmtime(t))))
 			t = timings['error'] - timings['scf']
 			print('  error est.  : %s' %(time.strftime('%Hh %Mm %S.{:03d}s'.format(int((t%1)*1000)), time.gmtime(t))))
-			t = timings['error'] - timings['init']
+			t = timings['pbc'] - timings['error']
+			print('  pbc         : %s' %(time.strftime('%Hh %Mm %S.{:03d}s'.format(int((t%1)*1000)), time.gmtime(t))))
+			t = timings['pbc'] - timings['init']
 			print('  TOTAL       : %s' %(time.strftime('%Hh %Mm %S.{:03d}s'.format(int((t%1)*1000)), time.gmtime(t))))
 			print('---------------------------------------------------------------------')
 
-		return cls(bin_centers1.copy(), bin_centers2.copy(), ps, error=error, cv1_output_unit=cv1_output_unit, cv2_output_unit=cv2_output_unit, cv1_label=cv1_label, cv2_label=cv2_label)
+		return cls(bin_centers1.copy(), bin_centers2.copy(), ps, error=error, pbc=pbc, cv1_output_unit=cv1_output_unit, cv2_output_unit=cv2_output_unit, cv1_label=cv1_label, cv2_label=cv2_label)
 
 	@classmethod
 	def from_wham_c(cls, bins, trajectories, biasses, temp, pinit=None, error_estimate=None, bias_subgrid_num=20, Nscf=1000, convergence=1e-6, cv1_output_unit='au', cv2_output_unit='au', cv1_label='CV1', cv2_label='CV2', plot_biases=False, verbose=None, verbosity='low'):

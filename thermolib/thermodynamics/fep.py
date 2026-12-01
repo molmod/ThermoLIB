@@ -37,7 +37,7 @@ class BaseProfile(object):
     '''
         Base parent class to define a 1D profile of a property X as function of a certain collective variable (CV). This class will be used as the basis for (free) energy profiles.
     '''
-    def __init__(self, cvs, fs, error=None, cv_output_unit='au', f_output_unit='au', cv_label='CV', f_label='X'):
+    def __init__(self, cvs, fs, error=None, pbc=False, cv_output_unit='au', f_output_unit='au', cv_label='CV', f_label='X'):
         """
             :param cvs: the collective variable values, which should be in atomic units! 
             :type cvs: np.ndarray
@@ -64,6 +64,7 @@ class BaseProfile(object):
         self.cvs = cvs.copy()
         self.fs = fs.copy()
         self.error = error
+        self.pbc = pbc
         self.cv_output_unit = cv_output_unit
         self.f_output_unit = f_output_unit
         self.cv_label = cv_label
@@ -499,14 +500,14 @@ class BaseFreeEnergyProfile(BaseProfile):
     '''
         Child class of :py:class:`BaseProfile <thermolib.thermodynamics.fep.BaseProfile>` to define a (free) energy profile :math:`F(CV)` (stored in self.fs) as function of a certain collective variable :math:`CV` (stored in self.cvs). This class will set some defaults choices as well as define  additional attributes and routines specific for manipulation of free energy profiles.
     '''
-    def __init__(self, cvs, fs, temp, error=None, cv_output_unit='au', f_output_unit='kjmol', cv_label='CV', f_label='F'):
+    def __init__(self, cvs, fs, temp, error=None, pbc=False, cv_output_unit='au', f_output_unit='kjmol', cv_label='CV', f_label='F'):
         """
             See documentation of :py:class:`BaseProfile <thermolib.thermodynamics.fep.BaseProfile>` for meaning of meaning of arguments not documented below..
 
             :param temp: the temperature at which the free energy is constructed, which should be in atomic units!
             :type temp: float
         """
-        BaseProfile.__init__(self, cvs, fs, error=error, cv_output_unit=cv_output_unit, f_output_unit=f_output_unit, cv_label=cv_label, f_label=f_label)
+        BaseProfile.__init__(self, cvs, fs, error=error, pbc=pbc, cv_output_unit=cv_output_unit, f_output_unit=f_output_unit, cv_label=cv_label, f_label=f_label)
         self.T = temp
         self.microstates = []
         self.macrostates = []
@@ -578,7 +579,7 @@ class BaseFreeEnergyProfile(BaseProfile):
             cv_output_unit = histogram.cv_output_unit
         if cv_label is None:
             cv_label = histogram.cv_label
-        return cls(histogram.cvs, fs, temp, error=error, cv_output_unit=cv_output_unit, f_output_unit=f_output_unit, cv_label=cv_label, f_label=f_label)
+        return cls(histogram.cvs, fs, temp, error=error, pbc=histogram.pbc, cv_output_unit=cv_output_unit, f_output_unit=f_output_unit, cv_label=cv_label, f_label=f_label)
 
     def process_states(self, *args, **kwargs):
         '''
@@ -757,27 +758,16 @@ class SimpleFreeEnergyProfile(BaseFreeEnergyProfile):
     '''
         Class implementing a 'simple' 1D FEP representing a bi-stable profile with 2 minima corresponding to the reactant and process states and 1 local maximum corresponding to the transition state. As such, this class offers all features of the parent class :py:class:`BaseFreeEnergyProfile <thermolib.thermodynamics.fep.BaseFreeEnergyProfile>` as well as the functionality implemented in :py:meth:`process_states <thermolib.thermodynamics.fep.SimpleFreeEnergyProfile.process_states>` to automatically define the macrostates corresponding to reactant state and product state as well as the microstate corresponding to the transition state. 
                 '''
-    def __init__(self, cvs, fs, temp, error=None, cv_output_unit='au', f_output_unit='kjmol', cv_label='CV', f_label='F'):
+    def __init__(self, cvs, fs, temp, error=None, pbc=False, cv_output_unit='au', f_output_unit='kjmol', cv_label='CV', f_label='F'):
         '''
             See documentation of :py:class:`BaseFreeEnergyProfile <thermolib.thermodynamics.fep.BaseFreeEnergyProfile>`.
         '''
-        BaseFreeEnergyProfile.__init__(self, cvs, fs, temp, error=error, cv_output_unit=cv_output_unit, f_output_unit=f_output_unit, cv_label=cv_label, f_label=f_label)
+        BaseFreeEnergyProfile.__init__(self, cvs, fs, temp, error=error, pbc=pbc, cv_output_unit=cv_output_unit, f_output_unit=f_output_unit, cv_label=cv_label, f_label=f_label)
         self.r  = None
         self.ts = None
         self.p  = None
         self.R = None
         self.P = None
-
-    #@classmethod
-    #def from_txt(cls, fn, temp, cvcol=0, fcol=1, fstdcol=None, cv_input_unit='au', f_input_unit='kjmol', cv_output_unit='au', f_output_unit='kjmol', cv_label='CV', f_label='F', cvrange=None, delimiter=None, reverse=False, cut_constant=False):
-    #    '''
-    #        Construct instance of SimpleFreeEnergyProfile from a txt file. For more information and argument documentation, see :py:class:`BaseFreeEnergyProfile <thermolib.thermodynamics.fep.BaseFreeEnergyProfile>`.
-    #    '''
-    #    profile = BaseProfile.from_txt(fn, cvcol=cvcol, fcol=fcol, fstdcol=fstdcol, cv_input_unit=cv_input_unit, f_input_unit=f_input_unit, cv_output_unit=cv_output_unit, f_output_unit=f_output_unit, cv_label=cv_label, f_label=f_label, cvrange=cvrange, delimiter=delimiter, reverse=reverse, cut_constant=cut_constant)
-    #    error = None
-    #    if profile.error is not None:
-    #        error = profile.error.copy()
-    #    return cls(profile.cvs, profile.fs, temp, error=error, cv_label=profile.cv_label, cv_output_unit=profile.cv_output_unit, f_output_unit=profile.f_output_unit)
 
     @classmethod
     def from_base(cls, base):
@@ -790,7 +780,7 @@ class SimpleFreeEnergyProfile(BaseFreeEnergyProfile):
         error = None
         if base.error is not None:
             error = base.error.copy()
-        return SimpleFreeEnergyProfile(base.cvs, base.fs, base.T, error=error, cv_label=base.cv_label, cv_output_unit=base.cv_output_unit, f_output_unit=base.f_output_unit)
+        return SimpleFreeEnergyProfile(base.cvs, base.fs, base.T, error=error, pbc=base.pbc, cv_label=base.cv_label, cv_output_unit=base.cv_output_unit, f_output_unit=base.f_output_unit)
 
     def process_states(self, lims=[-np.inf, None, None, np.inf], verbose=False, propagator=Propagator()):
         '''
@@ -1178,7 +1168,7 @@ class FreeEnergySurface2D(object):
     '''
         Class implementing a 2D free energy surface F(CV1,CV2) (stored in self.fs) as function of two collective variables (CV) denoted by CV1 (stored in self.cv1s) and CV2 (stored in self.cv2s).
     '''
-    def __init__(self, cv1s, cv2s, fs, temp, error=None, cv1_output_unit='au', cv2_output_unit='au', f_output_unit='kjmol', cv1_label='CV1', cv2_label='CV2', f_label='F'):
+    def __init__(self, cv1s, cv2s, fs, temp, error=None, pbc=False, cv1_output_unit='au', cv2_output_unit='au', f_output_unit='kjmol', cv1_label='CV1', cv2_label='CV2', f_label='F'):
         '''
             :param cv1s: array containing the values for the first collective variable CV1. Should be given in atomic units. 
             :type cv1s: np.ndarray
@@ -1219,6 +1209,7 @@ class FreeEnergySurface2D(object):
         if error is not None:
             self.error = error.copy()
         self.T = temp
+        self.pbc = pbc
         self.cv1_output_unit = cv1_output_unit
         self.cv2_output_unit = cv2_output_unit
         self.f_output_unit = f_output_unit
@@ -1266,13 +1257,8 @@ class FreeEnergySurface2D(object):
         '''
             Make and return a copy of the current FreeEnergySurface2D instance.
         '''
-        fupper, flower = None, None
-        if self.fupper is not None:
-            fupper = self.fupper.copy()
-        if self.flower is not None:
-            flower = self.flower.copy()
         fes = FreeEnergySurface2D(
-            self.cv1s.copy(), self.cv2s.copy(), self.fs.copy(), self.T, fupper=fupper, flower=flower, 
+            self.cv1s.copy(), self.cv2s.copy(), self.fs.copy(), self.T, pbc=self.pbc, error=self.error.copy() if self.error is not None else None,
             cv1_output_unit=self.cv1_output_unit, cv2_output_unit=self.cv2_output_unit, f_output_unit=self.f_output_unit, cv1_label=self.cv1_label, cv2_label=self.cv2_label
         )
         return fes
@@ -1432,7 +1418,7 @@ class FreeEnergySurface2D(object):
             cv1_label = histogram.cv1_label
         if cv2_label is None:
             cv2_label = histogram.cv2_label
-        fep = cls(histogram.cv1s, histogram.cv2s, fs, temp, error=error, cv1_output_unit=cv1_output_unit, cv2_output_unit=cv2_output_unit, cv1_label=cv1_label, cv2_label=cv2_label, f_output_unit=f_output_unit, f_label=f_label)
+        fep = cls(histogram.cv1s, histogram.cv2s, fs, temp, error=error, pbc=histogram.pbc, cv1_output_unit=cv1_output_unit, cv2_output_unit=cv2_output_unit, cv1_label=cv1_label, cv2_label=cv2_label, f_output_unit=f_output_unit, f_label=f_label)
         if hasattr(histogram.error, 'flattener'):
             fep.error.flattener = histogram.error.flattener
         return fep

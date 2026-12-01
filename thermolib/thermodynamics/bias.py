@@ -24,20 +24,35 @@ __all__ = [
 
 class BiasPotential1D(object):
     '''
-        Abstract class for 1-dimensional bias potentials. Its inheriting child classes should implement the ``__call__`` and ``print_pars`` routines.
+        Abstract class for 1-dimensional bias potentials. Its inheriting child classes should implement the ``_evaluate`` and ``print_pars`` routines.
     '''
-    def __init__(self, name, inverse_cv=False):
+    def __init__(self, name, period=None, inverse_cv=False):
         '''
             :param name: name for the bias which will also be given in the title of plots
             :type name: string
+
+            :param period: period of the CV if it is periodic, None otherwise. If given, CV values are mapped to the periodic image nearest the reference point (see ``_reference_point``) before evaluation, i.e. the minimum-image convention for biases with a rest value.
+            :type period: float or None, optional, default=None
 
             :param inverse_cv: If set to True, the CV axix will be inverted prior to bias potential evaluation. WARNING: possible rest value parameters of the potential (such as the rest value of the Parabola1D potential) will not be multiplied with -1!
             :type inverse_cv: bool, optional, default=False
         '''
         self.name = name
-        self.sign_q = 1.0
-        if inverse_cv:
-            self.sign_q = -1.0
+        self.period = period
+        self.sign_q = -1.0 if inverse_cv else 1.0
+
+    def _reference_point(self):
+        '''
+            Centre of the periodic domain: CV values are mapped to [ref - P/2, ref + P/2).
+            Children with a rest value should return it here; default is the origin.
+        '''
+        return 0.0
+
+    @staticmethod
+    def _nearest_image(q, q0, P):
+        if P is None:
+            return q
+        return q0 + (np.asarray(q) - q0 + P/2) % P - P/2
     
     def print(self, **pars_units):
         '''
@@ -53,7 +68,15 @@ class BiasPotential1D(object):
 
     def __call__(self, q):
         '''
-            Routine to compute the value of the bias as function of the given CV value. This routine needs to be implemented in each child class.
+            Compute the bias at q: applies CV inversion, maps q to the periodic image nearest the reference point, then calls the child's ``_evaluate``.
+        '''
+        q = self.sign_q*np.asarray(q)
+        q = self._nearest_image(q, self._reference_point(), self.period)
+        return self._evaluate(q)
+
+    def _evaluate(self, q):
+        '''
+            Bias as function of the (already inverted and periodically mapped) CV. Must be implemented in each child class.
         '''
         raise NotImplementedError
     
@@ -125,15 +148,13 @@ class Parabola1D(BiasPotential1D):
             :type q0_unit: str, optional, default='au'
         '''
         return 'K=%.0f %s  q0=%.3e %s' %(self.kappa/parse_unit(kappa_unit), kappa_unit, self.q0/parse_unit(q0_unit), q0_unit)
-    
-    def __call__(self, q):
-        '''
-            Compute the value of the bias potential for the given CV value
 
-            :param q: CV value at which the bias potential will be evaluated
-            :type q: float
-        '''
-        return 0.5*self.kappa*(q*self.sign_q-self.q0)**2
+    def _reference_point(self):
+        return self.q0
+
+    def _evaluate(self, q):
+        return 0.5*self.kappa*(q - self.q0)**2
+
 
 
 class Polynomial1D(BiasPotential1D):
@@ -174,7 +195,7 @@ class Polynomial1D(BiasPotential1D):
         '''
         return ' '.join(['a%i=%.3e %s/%s^%i' %(n,(an/(parse_unit(e_unit)/parse_unit(q_unit)))**n, e_unit, q_unit, n) for n,an in enumerate(self.coeffs)])
 
-    def __call__(self, q):
+    def _evaluate(self, q):
         '''
             Compute the value of the bias potential for the given CV value
 
@@ -183,7 +204,7 @@ class Polynomial1D(BiasPotential1D):
         '''
         result = 0.0
         for n, an in enumerate(self.coeffs):
-            result += an*(q*self.sign_q)**n
+            result += an*q**n
         return result*parse_unit(self.unit)
 
 
@@ -221,14 +242,14 @@ class PlumedSplinePotential1D(BiasPotential1D):
         #TODO
         return ''
 
-    def __call__(self, q):
+    def _evaluate(self, q):
         '''
             Compute the value of the bias potential for the given CV value
 
             :param q: CV value at which the bias potential will be evaluated
             :type q: float
         '''
-        value = interpolate.splev(q*self.sign_q, self.splint, der=0)
+        value = interpolate.splev(q, self.splint, der=0)
         return value*self.scale*parse_unit(self.unit)
 
 
@@ -272,7 +293,7 @@ class MultipleBiasses1D(BiasPotential1D):
             string += '  %s\n' %(bias.print(**par_units))
         return string
     
-    def __call__(self, q):
+    def _evaluate(self, q):
         '''
             Compute the value of the bias potential for the given CV value
 
@@ -289,11 +310,14 @@ class BiasPotential2D(object):
     '''
         A base class for 2-dimensional bias potentials. Its inheriting child classes should implement the ``__call__`` and ``print_pars`` routines.
     '''
-    def __init__(self, name, inverse_cv1=False, inverse_cv2=False):
+    def __init__(self, name, periods=None, inverse_cv1=False, inverse_cv2=False):
         '''
             :param name: name for the bias which will also be given in the title of plots
             :type name: string
-            
+
+            :param periods: list of periods for each periodic CV
+            :type periods: list, optional, defaults to None
+
             :param inverse_cv1: If set to True, the CV1-axis will be inverted prior to bias evaluation. WARNING: possible rest value parameters of the potential (such as the rest value q01 of the Parabola2D potential) will not be multiplied with -1!
             :type inverse_cv1: bool, optional, defaults to False
 
@@ -301,22 +325,42 @@ class BiasPotential2D(object):
             :type inverse_cv2: bool, optional, defaults to False
         '''
         self.name = name
-        self.sign_q1 = 1.0
-        if inverse_cv1:
-            self.sign_q1 = -1.0
-        self.sign_q2 = 1.0
-        if inverse_cv2:
-            self.sign_q2 = -1.0
+        self.periods = periods if periods is not None else [None, None]
+        assert len(self.periods)==2, 'periods should be a list of length 2'
+        self.sign_q1 = -1.0 if inverse_cv1 else 1.0
+        self.sign_q2 = -1.0 if inverse_cv2 else 1.0
+
+    def _reference_point(self):
+        '''
+            Centre of the periodic domain used to map CV values before evaluation.
+            Points are mapped to [ref - P/2, ref + P/2). For a bias with a rest value
+            (e.g. Parabola2D) this should be that rest value, which turns the mapping into
+            the minimum-image convention. Children can override; default is the origin.
+        '''
+        return 0.0, 0.0
+
+    @staticmethod
+    def _nearest_image(q, q0, P):
+        if P is None:
+            return q
+        return q0 + (np.asarray(q) - q0 + P/2) % P - P/2
     
     def __call__(self, q1, q2):
         '''
-            Compute the value of the bias potential for the given CV value
+            Evaluate the bias at (q1, q2): applies CV inversion, maps the CVs to the periodic
+            image nearest the reference point, then calls the child's ``_evaluate``.
+        '''
+        q1 = self.sign_q1*np.asarray(q1)
+        q2 = self.sign_q2*np.asarray(q2)
+        r1, r2 = self._reference_point()
+        q1 = self._nearest_image(q1, r1, self.periods[0])
+        q2 = self._nearest_image(q2, r2, self.periods[1])
+        return self._evaluate(q1, q2)
 
-            :param q1: value of first CV at which the bias potential will be evaluated
-            :type q1: float
-
-            :param q2: value of second CV at which the bias potential will be evaluated
-            :type q2: float
+    def _evaluate(self, q1, q2):
+        '''
+            Bias as function of the (already inverted and periodically mapped) CVs.
+            Must be implemented by each child class.
         '''
         raise NotImplementedError
     
@@ -395,7 +439,7 @@ class Parabola2D(BiasPotential2D):
 
         The potential can be computed for a given CV value using its ``__call__`` routine, the bias definition can be printed in a formated way using its ``print`` routine and a plot can be made using its ``plot`` routine.
     '''
-    def __init__(self, name, q01, q02, kappa1, kappa2, inverse_cv1=False, inverse_cv2=False):
+    def __init__(self, name, q01, q02, kappa1, kappa2, periods=None, inverse_cv1=False, inverse_cv2=False):
         '''
             :param name: name for the bias which will also be given in the title of plots
             :type name: string
@@ -418,7 +462,7 @@ class Parabola2D(BiasPotential2D):
             :param inverse_cv2: If set to True, the CV2-axis will be inverted prior to bias evaluation (sets :math:`s_2=-1` in the expression above). WARNING: the rest value parameter q02 will not be multiplied with -1!
             :type inverse_cv2: bool, optional, defaults to False
         '''
-        BiasPotential2D.__init__(self, name, inverse_cv1=inverse_cv1, inverse_cv2=inverse_cv2)
+        BiasPotential2D.__init__(self, name, periods=periods, inverse_cv1=inverse_cv1, inverse_cv2=inverse_cv2)
         self.q01 = q01
         self.q02 = q02
         self.kappa1 = kappa1
@@ -442,7 +486,10 @@ class Parabola2D(BiasPotential2D):
         '''
         return 'K1=%.0f %s  q01=%.3e %s  K2=%.0f %s  q02=%.3e %s' %(self.kappa1/parse_unit(kappa1_unit), kappa1_unit, self.q01/parse_unit(q01_unit), q01_unit, self.kappa2/parse_unit(kappa2_unit), kappa2_unit, self.q02/parse_unit(q02_unit), q02_unit)
     
-    def __call__(self, q1, q2):
+    def _reference_point(self):
+        return self.q01, self.q02
+    
+    def _evaluate(self, q1, q2):
         '''
             Compute the value of the bias potential for the given values of CV1 and CV2
 
@@ -452,7 +499,7 @@ class Parabola2D(BiasPotential2D):
             :param q2: CV2 value at which the bias potential will be evaluated
             :type q2: float
         '''
-        return 0.5*self.kappa1*(q1*self.sign_q1-self.q01)**2 + 0.5*self.kappa2*(q2*self.sign_q2-self.q02)**2
+        return 0.5*self.kappa1*(q1-self.q01)**2 + 0.5*self.kappa2*(q2-self.q02)**2
 
 
 
@@ -500,7 +547,7 @@ class MultipleBiasses2D(BiasPotential2D):
             string += '  %s\n' %(bias.print(**par_units))
         return string
     
-    def __call__(self, q1, q2):
+    def _evaluate(self, q1, q2):
         '''
             Compute the value of the bias potential for the given values of CV1 and CV2
 
