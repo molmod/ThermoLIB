@@ -22,6 +22,8 @@ np.seterr(divide='ignore', invalid='ignore')
 
 from scipy.optimize import curve_fit
 
+from scipy.linalg import solve
+
 __all__ = [
     'wham1d_hs', 'wham1d_bias', 'wham1d_scf', 'wham1d_error',
     'wham2d_hs', 'wham2d_bias', 'wham2d_scf', 'wham2d_error',
@@ -381,9 +383,66 @@ def wham1d_invert_fisher_to_covariance(np.ndarray[double, ndim=2] F, np.ndarray[
     N_mask = int(np.sqrt(N_mask2))
     F_mask = F[mask].reshape([N_mask,N_mask])
     
+    if verbosity.lower() in ['high']: 
+        print('Mask is:')
+        for i in range(mask.shape[0]):
+            print('%2i: ' %i + ' '.join(['1' if mask[i,j] else '0' for j in range(mask.shape[1])]))
+        print("is mask symmetric? %s" %np.array_equal(mask,mask.T))
+
     if verbosity.lower() in ['medium', 'high']: print('  inverting Fisher matrix ...')
+
+    if verbosity.lower() in ['high']: 
+        print("The (masked)Fisher information matrix before preconditioning and symmetrization::")
+        for i, row in enumerate(F_mask):
+            print("Row %i: %s" %(i," ".join(["% .3e" %x for x in row])))
+        print('Is it symmetric? %s' %np.array_equal(F_mask,F_mask.T))
+        print('Its condition number is %.2e' %np.linalg.cond(F_mask))
+        print("Its eigenvalues are:")
+        for i, eig in enumerate(np.linalg.eigvals(F_mask)):
+            print("eig %i: %.3e" %(i,eig))
+        print('')
+
+    #precondition the Fisher matrix by scaling it according to its largest diagonal values and symmetrize it. This is done to avoid numerical issues when inverting the Fisher matrix.
+    n = F_mask.shape[0]
+    F_mask = (F_mask + F_mask.T) / 2
+    # symmetric scaling: Fs = S F S, with every row/col max ~ 1
+    s = np.ones(n)
+    for _ in range(50):
+        M = np.abs(F_mask) * np.outer(s, s)
+        r = np.sqrt(M.max(axis=1))
+        s /= r
+    Fs = F_mask * np.outer(s, s)
+    Fs = (Fs + Fs.T) / 2
+
+    if verbosity.lower() in ['high']: 
+        print("The (masked) Fisher information matrix after preconditioned (rescaled according to diagonal elements) and symmetrization:")
+        for i, row in enumerate(Fs ):
+            print("Row %i: %s" %(i," ".join(["% .3e" %x for x in row])))
+        print('Is it symmetric? %s' %np.array_equal(Fs,Fs.T))
+        print('Its condition number is %.2e' %np.linalg.cond(Fs))
+        print("Its eigenvalues are:")
+        for i, eig in enumerate(np.linalg.eigvals(Fs)):
+            print("eig %i: %.3e" %(i,eig))
+        print('')
+
     try:
-        cov[mask] = np.linalg.inv(F_mask).reshape(N_mask2)
+        Fs_inv = solve(Fs, np.eye(n), assume_a='sym')
+        invF_mask = Fs_inv * np.outer(s, s)    # F^-1 = S Fs^-1 S
+        invF_mask = (invF_mask + invF_mask.T) / 2
+
+        if verbosity.lower() in ['high']: 
+            print('Inverse of masked Fisher matrix matrix is:')
+            for i in range(invF_mask.shape[0]):
+                print('%2i' %i + ' '.join(['% 7.3e' %invF_mask[i,j] for j in range(invF_mask.shape[1])]))
+            print('Is it symmetric? %s' %np.array_equal(invF_mask,invF_mask.T))
+            print('Its condition number is %.2e' %np.linalg.cond(invF_mask))
+            print("Its eigenvalues are:")
+            for i, eig in enumerate(np.linalg.eigvals(invF_mask)):
+                print("eig %i: %.3e" %(i,eig))
+            print('')
+
+        cov[mask] = invF_mask.reshape(N_mask2)
+
     except np.linalg.LinAlgError as err:
         print('===================== ERROR during Fisher inversion ============================')
         print(' Could not invert the Fisher information matrix because it is singular! This    ')
@@ -408,6 +467,7 @@ def wham1d_invert_fisher_to_covariance(np.ndarray[double, ndim=2] F, np.ndarray[
                 print('Simulation nr. %i has 0 (uncorrelated) steps!' %i)
         if faulty_simulations_present:
             print(' ==> Either exclude these simulations or increase the cv bin range')
+        
         print('================================================================================')
         raise np.linalg.LinAlgError('Fisher information matrix is singular. See message above traceback for more details!') from err
     return cov
