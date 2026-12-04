@@ -537,7 +537,8 @@ class Histogram1D(object):
 
 		if verbosity.lower() in ['medium', 'high']:
 			print('Solving WHAM equations (SCF loop) ...')
-		ps, fs, converged = wham1d_scf(Nis, Hs, bs, Nscf=Nscf, convergence=convergence, verbose=verbosity.lower() in ['high'])
+		weights = np.ones(Ngrid)
+		ps, fs, converged = wham1d_scf(Nis, Hs, bs, weights, Nscf=Nscf, convergence=convergence, verbose=verbosity.lower() in ['high'])
 		if verbosity.lower() in ['low', 'medium', 'high']:
 			if bool(converged):
 				print('SCF Converged!')
