@@ -48,25 +48,20 @@ class PeriodicBoundaryConditions(object):
 
 	def _define_wrapmask(self):
 		'''
-			Define the wrapmask for the periodic boundary conditions. The wrapmask is a matrix that defines how to wrap the histogram values to the periodic boundary conditions. The [l,k] element of the wrapmask is 1 if the unwrappred bin k is a periodic image of wrapped bin l.
-
+			Define the wrapmask for the periodic boundary conditions. The [l,k] element of the wrapmask is 1 if the unwrapped bin k is a periodic image of wrapped bin l. Requires a uniform grid and a period that is an integer multiple of the bin width.
 		'''
-		self.m = []
-		l = 0
-		while self.bins[l]-self.bins[0]<self.period:
-			row = np.zeros(len(self.bins),dtype=int)
-			for k, bin in enumerate(self.bins):
-				if k==0:
-					if l==0: 
-						row[0] = 1
-				else:
-					dq = bin-self.bins[k-1]
-					if (bin-self.bins[l])%self.period < dq and (self.bins[k-1]-self.bins[l])%self.period >= dq:
-						row[k] = 1
-			self.m.append(row)
-			l += 1
-		self.m = np.array(self.m)
-		self.weights_wrapped = np.array(np.einsum('lk->l', self.m), dtype=float)
+		dq = self.bins[1] - self.bins[0]
+		nper = self.period/dq
+		n = int(round(nper))
+		if abs(nper - n) > 1e-6:
+			raise ValueError(
+				f'Period ({self.period}) must be an integer multiple of the bin width ({dq}); '
+				f'got {nper:.6f} bins per period.')
+		N = len(self.bins)
+		self.m = np.zeros((min(n, N), N), dtype=int)
+		self.m[np.arange(N) % n, np.arange(N)] = 1
+		self.idx = self.m.argmax(axis=0)           # wrapped bin of each unwrapped bin
+		self.weights_wrapped = np.array(self.m.sum(axis=1), dtype=float)
 	
 	def wrap(self, x):
 		'''
@@ -82,15 +77,21 @@ class PeriodicBoundaryConditions(object):
 
 	def unwrap(self, x):
 		'''
-			Unwrap the given array x to the periodic boundary conditions defined by this class.
-			
-			:param x: the array to be unwrapped
+			Unwrap the given array x to the periodic boundary conditions defined by this class (copies each wrapped bin to its images).
+
+			:param x: the array to be unwrapped, shape (..., N_wrapped)
 			:type x: np.ndarray
-		
-			:return: the unwrapped value
+
+			:return: the unwrapped array, shape (..., N)
 			:rtype: np.ndarray
 		'''
-		return np.einsum('ki,...k->...i', self.m,x)
+		return np.asarray(x)[..., self.idx]
+
+	def _unwrap_covariance(self, cov):
+		'''
+			Unwrap a (N_wrapped, N_wrapped) covariance matrix to (N, N). Identical to m.T @ cov @ m for finite values, but nan entries only propagate to their own images.
+		'''
+		return np.asarray(cov)[np.ix_(self.idx, self.idx)]
 
 	def unwrap_error(self, error):
 		'''
@@ -101,25 +102,17 @@ class PeriodicBoundaryConditions(object):
 			:rtype: child of :py:class:`Distribution <thermolib.error.Distribution>`
 		'''
 		if isinstance(error, GaussianDistribution):
-			means = self.unwrap(error.means)
-			stds = self.unwrap(error.stds)
-			return GaussianDistribution(means, stds)
+			return GaussianDistribution(self.unwrap(error.means), self.unwrap(error.stds))
 		elif isinstance(error, LogGaussianDistribution):
-			lmeans = self.unwrap(error.lmeans)
-			lstds = self.unwrap(error.lstds)
-			return LogGaussianDistribution(lmeans, lstds)
+			return LogGaussianDistribution(self.unwrap(error.lmeans), self.unwrap(error.lstds))
 		elif isinstance(error, MultiGaussianDistribution):
 			if isinstance(error.flattener, DummyFlattener):
-				means = self.unwrap(error.means)
-				covariance = np.einsum('lk,rs,lr->ks', self.m, self.m, error.covariance)
-				return MultiGaussianDistribution(means, covariance, flattener=DummyFlattener())
+				return MultiGaussianDistribution(self.unwrap(error.means), self._unwrap_covariance(error.covariance), flattener=DummyFlattener())
 			else:
-				raise NotImplementedError('Unwrapping of error distribution not implemented for MultiDistribution with any flattener other than DummyFlattener')
+				raise NotImplementedError('Unwrapping 1D periodic boundary conditions of error distribution not implemented for MultiDistribution with any flattener other than DummyFlattener')
 		elif isinstance(error, MultiLogGaussianDistribution):
 			if isinstance(error.flattener, DummyFlattener):
-				lmeans = self.unwrap(error.lmeans)
-				lcovariance = np.einsum('lk,rs,lr->ks', self.m, self.m, error.lcovariance)
-				return MultiLogGaussianDistribution(lmeans, lcovariance, flattener=DummyFlattener())
+				return MultiLogGaussianDistribution(self.unwrap(error.lmeans), self._unwrap_covariance(error.lcovariance), flattener=DummyFlattener())
 			else:
 				raise NotImplementedError('Unwrapping 1D periodic boundary conditions of error distribution not implemented for MultiDistribution with any flattener other than DummyFlattener')
 		else:
@@ -177,18 +170,6 @@ class PeriodicBoundaryConditions2D(object):
 		Returns: (..., Nx_wrapped, Ny_wrapped)
 		"""
 		return np.einsum('ki,lj,...ij->...kl', self.Mx, self.My, x)
-
-	def unwrap_depricated(self, x):
-		"""
-		THIS FUNCTION IS DEPRECATED. Use unwrap() instead, it is much faster and more memory efficient.
-		
-		Unwrap a 2D array back to the extended domain.
-
-		x shape: (..., Nx_wrapped, Ny_wrapped)
-		Returns: (..., Nx, Ny)
-
-		"""
-		return np.einsum('ki,lj,...kl->...ij', self.Mx, self.My, x)
 
 	def unwrap(self, x):
 		"""(..., Nx_wrapped, Ny_wrapped) -> (..., Nx, Ny): copy each wrapped bin to its images."""
@@ -556,10 +537,7 @@ class Histogram1D(object):
 
 		if verbosity.lower() in ['medium', 'high']:
 			print('Solving WHAM equations (SCF loop) ...')
-		weights = np.ones(len(bin_centers), float)
-		if pbc is not None:
-			weights = pbc.weights_wrapped
-		ps, fs, converged = wham1d_scf(Nis, Hs, bs, weights, Nscf=Nscf, convergence=convergence, verbose=verbosity.lower() in ['high'])
+		ps, fs, converged = wham1d_scf(Nis, Hs, bs, Nscf=Nscf, convergence=convergence, verbose=verbosity.lower() in ['high'])
 		if verbosity.lower() in ['low', 'medium', 'high']:
 			if bool(converged):
 				print('SCF Converged!')
