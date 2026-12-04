@@ -23,8 +23,7 @@ from thermolib.error import *
 from thermolib.flatten import DummyFlattener, Flattener
 
 import matplotlib.pyplot as pp
-import matplotlib.cm as cm
-from matplotlib import gridspec, rc
+from matplotlib import colormaps, gridspec, rc
 
 
 from sklearn.cluster import DBSCAN #clustering algorithm
@@ -1515,7 +1514,7 @@ class FreeEnergySurface2D(object):
             print("  cluster %i has %i points" %(label, n))
         #plot clusters
         if fn_plot is not None:
-            colors = [pp.cm.jet(each) for each in np.linspace(0, 1, n_clusters_)]
+            colors = [colormaps['jet'](each) for each in np.linspace(0, 1, n_clusters_)]
             for label in sorted(unique_labels):
                 if label==-1:
                     col = [0, 0, 0, 1] #Black used for noise.
@@ -2241,7 +2240,7 @@ def plot_profiles(profiles, fn=None, labels=None, flims=None, colors=None, lines
     linestyle_default = '-'
     pp.clf()
     fig, axs = pp.subplots(nrows=1, ncols=1, squeeze=False)
-    cmap = cm.get_cmap('tab10')
+    cmap = colormaps['tab10']
     cv_unit, f_unit = profiles[0].cv_output_unit, profiles[0].f_output_unit
     cv_label = profiles[0].cv_label
     fmax = -np.inf

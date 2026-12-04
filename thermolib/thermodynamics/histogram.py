@@ -14,7 +14,7 @@ from ..units import *
 from ..constants import *
 
 import matplotlib.pyplot as pp
-import matplotlib.cm as cm
+from matplotlib import colormaps
 
 import numpy as np
 np.seterr(divide='ignore', invalid='ignore')
@@ -1450,7 +1450,7 @@ def plot_histograms(histograms, fn=None, temp=None, labels=None, flims=None, col
 		fig, axs = pp.subplots(nrows=1, ncols=1, squeeze=False)
 	else:
 		fig, axs = pp.subplots(nrows=1, ncols=2, squeeze=False)
-	cmap = cm.get_cmap('tab10')
+	cmap = colormaps['tab10']
 	cv_unit = histograms[0].cv_output_unit
 	cv_label = histograms[0].cv_label
 	fmax = -np.inf
