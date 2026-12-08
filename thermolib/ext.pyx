@@ -197,7 +197,7 @@ def wham1d_scf(np.ndarray[long] Nis, np.ndarray[long, ndim=2] Hs, np.ndarray[dou
 
         as_new = np.zeros(Ngrid) # if a is zero, it will be ignored in both fs and the error calculation
         as_new[grid_mask] = np.divide(nominator[grid_mask],denominator[grid_mask])
-        as_new[grid_mask] /= np.einsum('rs,rs',weights,as_new) #enforce normalization
+        as_new[grid_mask] /= np.einsum('r,r',weights,as_new) #enforce normalization
 
         #check convergence
         integrated_diff = np.abs(as_new-as_old).sum()
