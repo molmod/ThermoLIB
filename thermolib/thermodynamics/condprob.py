@@ -14,12 +14,12 @@ from ..constants import *
 
 from ase.io import read
 
-from ..tools import integrate2d, invert_fisher_to_covariance, fisher_matrix_mle_probdens
+from ..tools import integrate2d
 from .fep import BaseProfile, BaseFreeEnergyProfile, FreeEnergySurface2D
 from ..error import ncycles_default, Propagator, GaussianDistribution, LogGaussianDistribution, MultiGaussianDistribution, MultiLogGaussianDistribution, ErrorArray
 from .trajectory import CVComputer, ColVarReader
 from ..flatten import Flattener
-#from thermolib.ext import fisher_matrix_mle_probdens, invert_fisher_to_covariance
+from thermolib.ext import fisher_matrix_mle_probdens, invert_fisher_to_covariance
 
 import matplotlib.pyplot as pp
 from matplotlib import rc
