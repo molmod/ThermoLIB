@@ -19,7 +19,8 @@ from .fep import BaseProfile, BaseFreeEnergyProfile, FreeEnergySurface2D
 from ..error import ncycles_default, Propagator, GaussianDistribution, LogGaussianDistribution, MultiGaussianDistribution, MultiLogGaussianDistribution, ErrorArray
 from .trajectory import CVComputer, ColVarReader
 from ..flatten import Flattener
-from thermolib.ext import fisher_matrix_mle_probdens, invert_fisher_to_covariance
+from thermolib.tools import fisher_matrix_mle_probdens
+from thermolib.ext import histogram_invert_fisher_to_covariance
 
 import matplotlib.pyplot as pp
 from matplotlib import rc
@@ -700,7 +701,7 @@ class ConditionalProbability1D1D(ConditionalProbability):
         errors = []
         for cv_index, cv in enumerate(self.cv_grid[0]):
             ps = self.pconds[:,cv_index].copy()
-            cov = invert_fisher_to_covariance(self.fisher[:,:,cv_index], ps, threshold=error_p_threshold)[:Ngrid_q,:Ngrid_q]
+            cov = histogram_invert_fisher_to_covariance(self.fisher[:,:,cv_index], ps, p_threshold=error_p_threshold)[:Ngrid_q,:Ngrid_q]
             if error_estimate in ['mle_p']:
                 stds = np.sqrt(np.diagonal(cov))
                 err = GaussianDistribution(ps, stds)

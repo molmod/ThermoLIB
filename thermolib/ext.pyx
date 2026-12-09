@@ -472,6 +472,100 @@ def wham1d_invert_fisher_to_covariance(np.ndarray[double, ndim=2] F, np.ndarray[
         raise np.linalg.LinAlgError('Fisher information matrix is singular. See message above traceback for more details!') from err
     return cov
 
+#
+def histogram_invert_fisher_to_covariance(np.ndarray[double, ndim=2] F, np.ndarray[double] ps, double p_threshold=0.0, verbosity='off'):
+    '''
+        Similar as wham1d_invert_fisher_to_covariance, but for use in the histogramming of a single trajectory. The Fisher matrix is computed in the same way as in wham1d_invert_fisher_to_covariance, but now the number of simulations is 1 and without accounting for any biassing. The same masking procedure is applied to remove unsampled bins and faulty simulations.
+    '''
+    cdef np.ndarray[double, ndim=2] F_mask
+    cdef np.ndarray[double, ndim=2] cov = np.zeros([F.shape[0], F.shape[1]])*np.nan
+    cdef np.ndarray[np.uint8_t, ndim=2, cast=True] mask
+    cdef int k, i, N_mask2, N_mask, Ngrid, num_deactivated_bins, num_deactivated_sims
+    cdef double p, p_biased, Ni
+    cdef np.uint8_t reached_end, faulty_simulations_present, sufficiently_sampled
+    cdef np.ndarray[double] arr
+    
+    #before computing the inverse of the Fisher matrix, we define a mask to remove all rows/columns corresponding to insufficiently sampled bins (determined by the probability)
+    
+    if verbosity.lower() in ['medium', 'high']: print('  defining zero-mask ...')
+    mask = np.ones([F.shape[0], F.shape[1]], dtype=bool)
+    num_deactivated_bins = 0
+    Ngrid = len(ps)
+    for k, p in enumerate(ps):
+        if np.isnan(p) or p<=p_threshold:
+            mask[k,:] = 0
+            mask[:,k] = 0
+            num_deactivated_bins += 1
+            if verbosity.lower() in ['high']: print('    deactivated bin %i because p to low or nan' %k)
+    if verbosity.lower() in ['medium', 'high']: print('    deactivated %i bins' %num_deactivated_bins)
+
+    if verbosity.lower() in ['medium', 'high']: print('  applying zero-mask ...')
+    N_mask2 = len(F[mask])
+    assert abs(int(np.sqrt(N_mask2))-np.sqrt(N_mask2))==0 #consistency check, sqrt(N_mask2) should be integer valued
+    N_mask = int(np.sqrt(N_mask2))
+    F_mask = F[mask].reshape([N_mask,N_mask])
+    
+    if verbosity.lower() in ['high']: 
+        print('Mask is:')
+        for i in range(mask.shape[0]):
+            print('%2i: ' %i + ' '.join(['1' if mask[i,j] else '0' for j in range(mask.shape[1])]))
+        print("is mask symmetric? %s" %np.array_equal(mask,mask.T))
+
+    if verbosity.lower() in ['medium', 'high']: print('  inverting Fisher matrix ...')
+
+    if verbosity.lower() in ['high']: 
+        print("The (masked)Fisher information matrix before preconditioning and symmetrization::")
+        for i, row in enumerate(F_mask):
+            print("Row %i: %s" %(i," ".join(["% .3e" %x for x in row])))
+        print('Is it symmetric? %s' %np.array_equal(F_mask,F_mask.T))
+        print('Its condition number is %.2e' %np.linalg.cond(F_mask))
+        print("Its eigenvalues are:")
+        for i, eig in enumerate(np.linalg.eigvals(F_mask)):
+            print("eig %i: %.3e" %(i,eig))
+        print('')
+
+    #precondition the Fisher matrix by scaling it according to its largest diagonal values and symmetrize it. This is done to avoid numerical issues when inverting the Fisher matrix.
+    n = F_mask.shape[0]
+    F_mask = (F_mask + F_mask.T) / 2
+    # symmetric scaling: Fs = S F S, with every row/col max ~ 1
+    s = np.ones(n)
+    for _ in range(50):
+        M = np.abs(F_mask) * np.outer(s, s)
+        r = np.sqrt(M.max(axis=1))
+        s /= r
+    Fs = F_mask * np.outer(s, s)
+    Fs = (Fs + Fs.T) / 2
+
+    if verbosity.lower() in ['high']: 
+        print("The (masked) Fisher information matrix after preconditioned (rescaled according to diagonal elements) and symmetrization:")
+        for i, row in enumerate(Fs ):
+            print("Row %i: %s" %(i," ".join(["% .3e" %x for x in row])))
+        print('Is it symmetric? %s' %np.array_equal(Fs,Fs.T))
+        print('Its condition number is %.2e' %np.linalg.cond(Fs))
+        print("Its eigenvalues are:")
+        for i, eig in enumerate(np.linalg.eigvals(Fs)):
+            print("eig %i: %.3e" %(i,eig))
+        print('')
+
+    Fs_inv = solve(Fs, np.eye(n), assume_a='sym')
+    invF_mask = Fs_inv * np.outer(s, s)    # F^-1 = S Fs^-1 S
+    invF_mask = (invF_mask + invF_mask.T) / 2
+
+    if verbosity.lower() in ['high']: 
+        print('Inverse of masked Fisher matrix matrix is:')
+        for i in range(invF_mask.shape[0]):
+            print('%2i' %i + ' '.join(['% 7.3e' %invF_mask[i,j] for j in range(invF_mask.shape[1])]))
+        print('Is it symmetric? %s' %np.array_equal(invF_mask,invF_mask.T))
+        print('Its condition number is %.2e' %np.linalg.cond(invF_mask))
+        print("Its eigenvalues are:")
+        for i, eig in enumerate(np.linalg.eigvals(invF_mask)):
+            print("eig %i: %.3e" %(i,eig))
+        print('')
+
+    cov[mask] = invF_mask.reshape(N_mask2)
+
+    return cov
+
 # 
 ### Routines for WHAM in 2D
 def wham2d_hs(int Nsims, int Ngrid1, int Ngrid2, np.ndarray[object] trajectories, np.ndarray[double] bins1, np.ndarray[double] bins2, np.ndarray[long] Nis):

@@ -1163,7 +1163,7 @@ def multivariate_normal(means: np.ndarray, covariance: np.ndarray, size=None):
 # Routines related to computing and inverting the fisher information matrix
 
 def invert_fisher_to_covariance(F: np.ndarray, ps: np.ndarray, threshold: float=0.0, verbose: bool=False):
-    raise NotImplementedError('This function is replaced by the function of the same name in thermolib.ext, please use that function instead.')
+    raise NotImplementedError('This function is replaced by the new functions in thermolib.ext, i.e. wham1d_invert_fisher_to_covariance and wham2d_invert_fisher_to_covariance, please use those functions instead.')
     # '''
     #     Inverts the Fisher information matrix to obtain the covariance matrix, handling specified thresholds.
 
